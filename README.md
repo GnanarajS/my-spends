@@ -1,7 +1,7 @@
 # My Spends
 
-A small personal expense list that runs from the iPhone Home Screen and works
-offline. Plain HTML, CSS and JavaScript. Entries stay on the phone in IndexedDB
+A small personal expense tracker with categories, subcategories and monthly
+limits. It runs from the iPhone Home Screen and works offline. Plain HTML, CSS and JavaScript. Entries stay on the phone in IndexedDB
 and are never uploaded.
 
 ## Publish it (free, GitHub Pages)
