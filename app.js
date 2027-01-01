@@ -635,6 +635,50 @@ async function askForPersistentStorage() {
     : "Storage: not marked protected, so export a backup now and then";
 }
 
+// ---------- Clean up ----------
+// The first day that is always kept: the same date two months ago. Where that
+// month is shorter, its last day, so 30 April keeps everything from 28 February.
+function firstKeptDay(today = new Date()) {
+  const lastDay = new Date(today.getFullYear(), today.getMonth() - 1, 0).getDate();
+  return dayOf(new Date(today.getFullYear(), today.getMonth() - 2, Math.min(today.getDate(), lastDay)));
+}
+
+// Checks the date of each stored expense again as it deletes, all in one
+// transaction, so it either finishes completely or changes nothing.
+const removeEntriesBefore = (day) => transact(["entries"], "readwrite", (tx) => {
+  const request = tx.objectStore("entries").openCursor();
+  request.onsuccess = () => {
+    const cursor = request.result;
+    if (!cursor) return;
+    if (entryDay(cursor.value) < day) cursor.delete();
+    cursor.continue();
+  };
+});
+
+let cleaning = false;
+$("clean-up").addEventListener("click", async () => {
+  if (cleaning) return;
+  const day = firstKeptDay();
+  const shownDay = formatDate(`${day}T12:00:00`);
+  const old = entries.filter((entry) => entryDay(entry) < day);
+  if (!old.length) { say(`Nothing to clean up. There are no expenses before ${shownDay}.`); return; }
+  const count = `${old.length} expense${old.length === 1 ? "" : "s"}`;
+  if (!confirm(`Delete ${count} from before ${shownDay}, ${formatMoney(sum(old))} in total?\n\n` +
+    `Everything from ${shownDay} onwards is kept. This cannot be undone, so export a backup first if you may need them.`)) return;
+  cleaning = true;
+  try {
+    await removeEntriesBefore(day);
+    setEntries(entries.filter((entry) => entryDay(entry) >= day));
+    render();
+    say(`Deleted ${count} from before ${shownDay}.`);
+  } catch (error) {
+    console.error(error);
+    say("The clean-up did not work. Nothing was deleted.", true);
+  } finally {
+    cleaning = false;
+  }
+});
+
 // ---------- Tracker picture ----------
 // Draws the whole tracker, however long, on one canvas. Always in light
 // colours, so it reads well whatever mode the phone is in.
@@ -1198,13 +1242,13 @@ async function start() {
   $("install-hint").hidden = installed || !("standalone" in navigator);
   renderAbout();
   startOffline();
-  for (const id of ["export", "import", "new-category"]) $(id).disabled = true; // until the saved data is loaded
+  for (const id of ["export", "import", "clean-up", "new-category"]) $(id).disabled = true; // until the saved data is loaded
   $("add-form").hidden = true;
   try {
     await loadAll();
     firstUse = await getFirstUse();
     renderAbout();
-    for (const id of ["export", "import", "new-category"]) $(id).disabled = false;
+    for (const id of ["export", "import", "clean-up", "new-category"]) $(id).disabled = false;
     document.addEventListener("visibilitychange", onReturn);
   } catch (error) {
     console.error(error);
