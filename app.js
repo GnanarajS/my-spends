@@ -57,7 +57,9 @@ async function transact(stores, mode, work) {
 }
 
 // Shapes:
-//   category  { id, name, parentId, archived }   parentId is null for a main category
+//   category  { id, name, parentId, archived, monthly }
+//             parentId is null for a main category; monthly marks a
+//             subcategory paid once a month, which has no daily pace
 //   entry     { id, amountPaise, categoryId, subcategoryId, date, order }
 //   budget    { month: "2027-01", limits: { subcategoryId: paise } }
 // Entries saved by version 1 have createdAt and note, but no category.
@@ -143,6 +145,7 @@ let openCategory = null; // the one expanded in the Categories tab
 let trackerMonth = thisMonth();
 let limitsMonth = thisMonth();
 let knownMonth = thisMonth();
+let knownDay = dayOf(new Date());
 
 const byName = (a, b) => a.name.localeCompare(b.name, "en-IN", { sensitivity: "base", numeric: true });
 const childrenOf = (parentId) => categories.filter((c) => c.parentId === parentId).sort(byName);
@@ -165,27 +168,56 @@ function subLimitSum(subs, limits) {
   return set.length ? set.reduce((total, s) => total + limits[s.id], 0) : undefined;
 }
 
+// The share of a monthly limit that may be used by today: on 3 January, 3/31.
+// Only the current month has a daily pace.
+function shareByToday(month) {
+  if (month !== thisMonth()) return undefined;
+  const now = new Date();
+  return now.getDate() / new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+}
+
+// Adds up lines that have a limit. Something paid once a month may use its
+// whole limit from day 1; if every line is like that, there is no daily pace.
+function combine(lines, spent) {
+  const limited = lines.filter((l) => l.limit !== undefined);
+  if (!limited.length) return { spent, limit: undefined };
+  const total = (pick) => limited.reduce((t, l) => t + pick(l), 0);
+  return {
+    spent,
+    limit: total((l) => l.limit),
+    allowed: limited.some((l) => l.allowed !== undefined) ? total((l) => (l.allowed === undefined ? l.limit : l.allowed)) : undefined,
+    monthly: limited.every((l) => l.monthly),
+  };
+}
+
 // Everything the tracker shows for one month. Deleted categories stay visible
 // in the months where money was spent on them.
 function summarise(month) {
   const limits = limitsFor(month);
-  const list = entriesIn(month);
+  const share = shareByToday(month);
+  const all = entriesIn(month);
   const rows = [];
   for (const category of childrenOf(null)) {
-    const mine = list.filter((e) => e.categoryId === category.id);
+    const mine = all.filter((e) => e.categoryId === category.id);
     if (category.archived && !mine.length) continue;
-    const subs = childrenOf(category.id)
-      .map((sub) => ({ id: sub.id, name: sub.name, archived: sub.archived, limit: limits[sub.id], list: mine.filter((e) => e.subcategoryId === sub.id) }))
-      .filter((sub) => !sub.archived || sub.list.length);
-    const limit = subLimitSum(subs, limits);
+    const subs = childrenOf(category.id).map((sub) => {
+      const list = mine.filter((e) => e.subcategoryId === sub.id);
+      const limit = limits[sub.id];
+      const monthly = Boolean(sub.monthly);
+      const allowed = limit === undefined || share === undefined || monthly ? undefined : Math.round(limit * share);
+      return { id: sub.id, name: sub.name, archived: sub.archived, list, spent: sum(list), limit, allowed, monthly };
+    }).filter((sub) => !sub.archived || sub.list.length);
+    const total = combine(subs, sum(mine));
     const loose = mine.filter((e) => !subs.some((s) => s.id === e.subcategoryId));
-    if (loose.length) subs.push({ name: subs.length ? "No subcategory" : "Expenses", list: loose });
-    rows.push({ id: category.id, name: category.name, limit, list: mine, subs });
+    if (loose.length) subs.push({ name: subs.length ? "No subcategory" : "Expenses", list: loose, spent: sum(loose) });
+    rows.push({ id: category.id, name: category.name, subs, ...total });
   }
-  const unknown = list.filter((e) => !findCategory(e.categoryId));
-  if (unknown.length) rows.push({ name: "Uncategorised", list: unknown, subs: [{ name: "Expenses", list: unknown }] });
-  const limited = rows.filter((r) => r.limit !== undefined);
-  return { rows, spent: sum(list), limit: limited.length ? limited.reduce((t, r) => t + r.limit, 0) : undefined };
+  const unknown = all.filter((e) => !findCategory(e.categoryId));
+  if (unknown.length) {
+    const spent = sum(unknown);
+    rows.push({ name: "Uncategorised", spent, subs: [{ name: "Expenses", list: unknown, spent }] });
+  }
+  return { rows, total: combine(rows, sum(all)) };
 }
 
 // ---------- Screen ----------
@@ -209,7 +241,15 @@ function button(text, className, onClick, label) {
   return node;
 }
 
-function trackLine(name, spent, limit, tag = "div", nameTag = "span") {
+const percent = (part, whole) => {
+  const value = whole ? (part / whole) * 100 : part ? 100 : 0;
+  return value > 0 && value < 1 ? "<1%" : `${Math.round(value)}%`;
+};
+
+// Name, spent of limit, a bar, and how that compares with the daily allowance.
+// allowed is the amount that may be spent by today. It is undefined where a
+// daily pace makes no sense: past months, and things paid once a month.
+function trackLine(name, { spent, limit, allowed, monthly }, tag = "div", nameTag = "span") {
   const line = element(tag);
   const head = element("div", "track-head");
   head.append(element(nameTag, "", name),
@@ -220,12 +260,32 @@ function trackLine(name, spent, limit, tag = "div", nameTag = "span") {
     return line;
   }
   const bar = element("div", "bar");
-  const fill = element("div");
+  const fill = element("div", "fill");
   fill.style.width = `${limit ? Math.min(100, (spent / limit) * 100) : spent ? 100 : 0}%`;
   bar.append(fill);
-  if (spent > limit) line.classList.add("over");
-  else if (limit && spent >= limit * 0.8) line.classList.add("near");
-  line.append(bar, element("div", "left", spent > limit ? `${formatMoney(spent - limit)} over` : `${formatMoney(limit - spent)} left`));
+  const scale = element("div", "scale");
+  scale.append(element("span", "", `${percent(spent, limit)} used`));
+  if (allowed !== undefined) {
+    const mark = element("div", "mark");
+    mark.style.left = `${limit ? (allowed / limit) * 100 : 100}%`;
+    bar.append(mark);
+    scale.append(element("span", "", `${percent(allowed, limit)} allowed by today`));
+  } else if (monthly) scale.append(element("span", "", "Paid once a month"));
+
+  // Whole rupees are enough for the comparison with the daily allowance.
+  const rupees = (paise) => formatMoney(Math.floor(paise / 100) * 100);
+  let status;
+  if (spent > limit) {
+    line.classList.add("over");
+    status = `${formatMoney(spent - limit)} over the month's limit`;
+  } else if (allowed === undefined) status = `${formatMoney(limit - spent)} left`;
+  else if (spent - allowed >= 100) {
+    line.classList.add("near");
+    status = `${rupees(spent - allowed)} more than planned by today`;
+  } else status = `On track: ${rupees(Math.max(0, allowed - spent))} available today`;
+  const note = element("div", "status");
+  note.append(element("span", "", status));
+  line.append(bar, scale, note);
   return line;
 }
 
@@ -277,40 +337,56 @@ function renderAddStatus() {
   if (!row) return;
   const sub = row.subs.find((s) => s.id && s.id === $("subcategory").value);
   const card = element("div", "card");
-  if (sub) card.append(trackLine(`${sub.name} this month`, sum(sub.list), sub.limit));
-  else card.append(trackLine(`${row.name} this month`, sum(row.list), row.limit));
+  if (sub) card.append(trackLine(`${sub.name} this month`, sub));
+  else card.append(trackLine(`${row.name} this month`, row));
   $("add-status").append(card);
 }
 
 function renderTracker() {
   renderMonthPicker($("tracker-month"), trackerMonth, firstMonth(), thisMonth(), (m) => { trackerMonth = m; renderTracker(); });
   const open = new Set([...$("tracker").querySelectorAll("details[open]")].map((d) => d.dataset.key));
-  const { rows, spent, limit } = summarise(trackerMonth);
-  const overall = trackLine("Total spent", spent, limit);
+  const { rows, total } = summarise(trackerMonth);
+  const overall = trackLine("Total spent", total);
   overall.classList.add("overall");
   $("tracker").replaceChildren(overall);
   if (!rows.length) $("tracker").append(element("p", "muted", "Create categories and they will be tracked here."));
+  // Categories start closed. Tapping one shows its subcategories, and tapping
+  // a subcategory shows its expenses. What is open stays open after a change.
+  const expandable = (key, className, line) => {
+    const details = element("details", className);
+    details.dataset.key = key;
+    details.open = open.has(key);
+    details.append(line);
+    return details;
+  };
   for (const row of rows) {
-    const card = element("div", "card");
-    card.append(trackLine(row.name, sum(row.list), row.limit, "div", "h2"));
+    const line = trackLine(row.name, row, "summary", "h2");
+    const over = row.subs.filter((s) => s.limit !== undefined && s.spent > s.limit);
+    if (over.length) line.append(element("div", "over-note", `Over limit: ${over.map((s) => s.name).join(", ")}`));
+    const card = expandable(`category/${row.id || ""}`, "card", line);
     for (const sub of row.subs) {
-      const details = element("details");
-      details.dataset.key = `${row.id || ""}/${sub.id || ""}`;
-      details.open = open.has(details.dataset.key);
-      details.append(trackLine(sub.name, sum(sub.list), sub.limit, "summary"));
-      if (!sub.list.length) details.append(element("p", "muted", "Nothing spent this month."));
-      for (const entry of sub.list) {
-        const line = element("div", "expense");
-        const date = formatDate(`${entryDay(entry)}T12:00:00`);
-        line.append(element("span", "", entry.note ? `${date} · ${entry.note}` : date),
-          element("span", "", formatMoney(entry.amountPaise)),
-          button("Delete", "delete", () => deleteEntry(entry), `Delete ${formatMoney(entry.amountPaise)} from ${date}`));
-        details.append(line);
-      }
-      card.append(details);
+      // With no real subcategories there is nothing to choose: list the expenses.
+      const holder = sub.id || row.subs.length > 1
+        ? expandable(`sub/${row.id || ""}/${sub.id || ""}`, "sub", trackLine(sub.name, sub, "summary"))
+        : element("div", "sub");
+      holder.append(...expenseRows(sub.list));
+      card.append(holder);
     }
+    if (!row.subs.length) card.append(element("p", "sub muted", "Nothing spent this month."));
     $("tracker").append(card);
   }
+}
+
+function expenseRows(list) {
+  if (!list.length) return [element("p", "muted", "Nothing spent this month.")];
+  return list.map((entry) => {
+    const line = element("div", "expense");
+    const date = formatDate(`${entryDay(entry)}T12:00:00`);
+    line.append(element("span", "", entry.note ? `${date} · ${entry.note}` : date),
+      element("span", "", formatMoney(entry.amountPaise)),
+      button("Delete", "delete", () => deleteEntry(entry), `Delete ${formatMoney(entry.amountPaise)} from ${date}`));
+    return line;
+  });
 }
 
 function renderLimits() {
@@ -389,7 +465,9 @@ function renderCategories() {
     group.append(summary);
     const row = (item, text) => {
       const edit = button("", "edit-row", () => openNameDialog({ item }), `Edit ${item.name}`);
-      edit.append(element("span", "", text), element("span", "edit-word", "Edit"));
+      edit.append(element("span", "", text));
+      if (item.monthly) edit.append(element("span", "count", "Once a month"));
+      edit.append(element("span", "edit-word", "Edit"));
       return edit;
     };
     group.append(...subs.map((sub) => row(sub, sub.name)), row(category, `${category.name} (category)`));
@@ -463,7 +541,12 @@ $("category").addEventListener("change", () => { $("subcategory").value = ""; re
 $("subcategory").addEventListener("change", renderAddStatus);
 $("go-categories").addEventListener("click", () => { show("categories"); openNameDialog(); });
 $("new-category").addEventListener("click", () => openNameDialog());
-$("parent").addEventListener("change", () => { $("name-error").textContent = ""; });
+$("parent").addEventListener("change", () => { $("name-error").textContent = ""; showMonthlyChoice(); });
+
+// Only subcategories have limits, so only they can be "paid once a month".
+function showMonthlyChoice() {
+  $("monthly-field").hidden = editing.item ? !editing.item.parentId : !$("parent").value;
+}
 
 $("add-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -540,6 +623,8 @@ function openNameDialog({ item = null } = {}) {
   $("name").value = item ? item.name : "";
   $("name-error").textContent = "";
   $("name-delete").hidden = !item;
+  $("monthly").checked = Boolean(item && item.monthly);
+  showMonthlyChoice();
   $("name-dialog").showModal();
   if (item || !$("parent").options[1]) $("name").focus();
 }
@@ -556,8 +641,9 @@ $("name-form").addEventListener("submit", async (event) => {
   if (same && item) { $("name-error").textContent = `A deleted ${same.name} still has expenses. Choose another name.`; return; }
   try {
     // Creating a deleted name again brings it back with its past expenses.
-    const record = item ? { ...item, name } : same ? { ...same, name, archived: false }
-      : { id: crypto.randomUUID(), name, parentId, archived: false };
+    const monthly = Boolean(parentId) && $("monthly").checked;
+    const record = item ? { ...item, name, monthly } : same ? { ...same, name, monthly, archived: false }
+      : { id: crypto.randomUUID(), name, parentId, archived: false, monthly };
     await put("categories", record);
     openCategory = parentId || record.id; // show the result
     $("name-dialog").close();
@@ -659,7 +745,7 @@ async function mergeBackup(backup) {
     const match = findCategory(c.id) || [...categories, ...newCategories]
       .find((x) => x.parentId === parentId && x.name.toLowerCase() === c.name.toLowerCase());
     sameId.set(c.id, match ? match.id : c.id);
-    if (!match) newCategories.push({ id: c.id, name: c.name, parentId, archived: Boolean(c.archived) });
+    if (!match) newCategories.push({ id: c.id, name: c.name, parentId, archived: Boolean(c.archived), monthly: Boolean(c.monthly) });
   }
   const mapped = (id) => (id ? sameId.get(id) || id : null);
   const known = new Set(entries.map((e) => e.id));
@@ -733,7 +819,8 @@ async function startOffline() {
 async function onReturn() {
   if (document.hidden) return;
   renderAbout();
-  if (thisMonth() === knownMonth) return;
+  if (dayOf(new Date()) === knownDay) return;
+  knownDay = dayOf(new Date()); // the daily allowance has grown
   if (trackerMonth === knownMonth) trackerMonth = thisMonth();
   if (limitsMonth < thisMonth()) limitsMonth = thisMonth();
   knownMonth = thisMonth();
