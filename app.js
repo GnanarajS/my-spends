@@ -190,6 +190,21 @@ function combine(lines, spent) {
   };
 }
 
+// Tracker order: over the month's limit, then ahead of the daily pace, then
+// fine overall but with a subcategory in trouble, then on track, and last
+// anything without a limit. Within each group the biggest overspend is first.
+function urgency({ spent, limit, allowed, subs = [] }) {
+  if (limit === undefined) return 0;
+  if (spent > limit) return 4;
+  if (allowed !== undefined && spent - allowed >= 100) return 3;
+  return subs.some((sub) => urgency(sub) >= 3) ? 2 : 1;
+}
+function excess({ spent, limit, allowed }) {
+  if (limit === undefined) return spent;
+  return spent - (spent > limit || allowed === undefined ? limit : allowed);
+}
+const mostUrgentFirst = (a, b) => urgency(b) - urgency(a) || excess(b) - excess(a);
+
 // Everything the tracker shows for one month. Deleted categories stay visible
 // in the months where money was spent on them.
 function summarise(month) {
@@ -217,6 +232,8 @@ function summarise(month) {
     const spent = sum(unknown);
     rows.push({ name: "Uncategorised", spent, subs: [{ name: "Expenses", list: unknown, spent }] });
   }
+  for (const row of rows) row.subs.sort(mostUrgentFirst);
+  rows.sort(mostUrgentFirst);
   return { rows, total: combine(rows, sum(all)) };
 }
 
@@ -394,6 +411,7 @@ function renderLimits() {
   const limits = limitsFor(limitsMonth);
   const mains = activeChildren(null);
   const totals = [];
+  const open = new Set([...$("limits").querySelectorAll("details[open]")].map((d) => d.dataset.key));
 
   // Refreshes the category totals while typing, without rebuilding the boxes.
   const refreshNotes = () => {
@@ -401,7 +419,7 @@ function renderLimits() {
     const source = budgetFor(limitsMonth);
     $("limits-note").textContent = !mains.length ? "Create categories first, then set their limits here."
       : source && source.month !== limitsMonth ? `Copied from ${monthName(source.month)}. Changes here apply from ${monthName(limitsMonth)}.`
-      : "Set limits on subcategories; each category adds up by itself. Saved as you type.";
+      : "Tap a category to set limits on its subcategories. Saved as you type.";
     for (const { subs, output } of totals) {
       const total = subLimitSum(subs, now);
       output.textContent = total === undefined ? "No limit" : formatMoney(total);
@@ -436,9 +454,11 @@ function renderLimits() {
   };
 
   $("limits").replaceChildren(...mains.map((category) => {
-    const card = element("div", "card");
+    const card = element("details", "card");
+    card.dataset.key = category.id;
+    card.open = open.has(category.id);
     const subs = activeChildren(category.id);
-    const head = element("div", "line");
+    const head = element("summary", "limit-head");
     const output = element("output", "category-total");
     head.append(element("h2", "", category.name), output);
     card.append(head, ...subs.map(limitLine));
