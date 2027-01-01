@@ -59,7 +59,7 @@ async function transact(stores, mode, work) {
 // Shapes:
 //   category  { id, name, parentId, archived }   parentId is null for a main category
 //   entry     { id, amountPaise, categoryId, subcategoryId, date, order }
-//   budget    { month: "2027-01", limits: { categoryOrSubcategoryId: paise } }
+//   budget    { month: "2027-01", limits: { subcategoryId: paise } }
 // Entries saved by version 1 have createdAt and note, but no category.
 const readAll = () => transact(["entries", "categories", "budgets"], "readonly", (tx, out) => {
   out.value = {};
@@ -139,6 +139,7 @@ let categories = [];
 let budgets = [];
 let firstUse = null;
 let view = "add";
+let openCategory = null; // the one expanded in the Categories tab
 let trackerMonth = thisMonth();
 let limitsMonth = thisMonth();
 let knownMonth = thisMonth();
@@ -157,7 +158,8 @@ function budgetFor(month) {
 }
 const limitsFor = (month) => (budgetFor(month) || { limits: {} }).limits;
 
-// A category uses its own limit, or else the sum of its subcategories' limits.
+// Limits are set on subcategories only; a category's limit is always their sum.
+// (Version 2.0.0 also allowed a limit on the category itself. It is ignored.)
 function subLimitSum(subs, limits) {
   const set = subs.filter((s) => limits[s.id] !== undefined);
   return set.length ? set.reduce((total, s) => total + limits[s.id], 0) : undefined;
@@ -175,7 +177,7 @@ function summarise(month) {
     const subs = childrenOf(category.id)
       .map((sub) => ({ id: sub.id, name: sub.name, archived: sub.archived, limit: limits[sub.id], list: mine.filter((e) => e.subcategoryId === sub.id) }))
       .filter((sub) => !sub.archived || sub.list.length);
-    const limit = limits[category.id] !== undefined ? limits[category.id] : subLimitSum(subs, limits);
+    const limit = subLimitSum(subs, limits);
     const loose = mine.filter((e) => !subs.some((s) => s.id === e.subcategoryId));
     if (loose.length) subs.push({ name: subs.length ? "No subcategory" : "Expenses", list: loose });
     rows.push({ id: category.id, name: category.name, limit, list: mine, subs });
@@ -315,27 +317,23 @@ function renderLimits() {
   renderMonthPicker($("limits-month"), limitsMonth, firstMonth(), shiftMonth(thisMonth(), 12), (m) => { limitsMonth = m; renderLimits(); });
   const limits = limitsFor(limitsMonth);
   const mains = activeChildren(null);
-  const autos = [];
+  const totals = [];
 
-  // Refreshes the notes while typing, without rebuilding the boxes.
+  // Refreshes the category totals while typing, without rebuilding the boxes.
   const refreshNotes = () => {
     const now = limitsFor(limitsMonth);
     const source = budgetFor(limitsMonth);
     $("limits-note").textContent = !mains.length ? "Create categories first, then set their limits here."
       : source && source.month !== limitsMonth ? `Copied from ${monthName(source.month)}. Changes here apply from ${monthName(limitsMonth)}.`
-      : "Saved as you type. Leave a box empty for no limit.";
-    for (const { category, subs, input, note } of autos) {
+      : "Set limits on subcategories; each category adds up by itself. Saved as you type.";
+    for (const { subs, output } of totals) {
       const total = subLimitSum(subs, now);
-      input.placeholder = total === undefined ? "None" : formatMoney(total).replace("₹", "");
-      const own = now[category.id];
-      note.textContent = own !== undefined && total !== undefined && total > own
-        ? `Subcategories add up to ${formatMoney(total)}, more than this limit.`
-        : own === undefined && total !== undefined ? "Category limit is the sum of its subcategories." : "";
+      output.textContent = total === undefined ? "No limit" : formatMoney(total);
     }
   };
 
-  const limitLine = (item, className) => {
-    const line = element("div", `line ${className}`);
+  const limitLine = (item) => {
+    const line = element("div", "line");
     const label = element("label", "", item.name);
     const box = element("div", "limit");
     const input = element("input");
@@ -358,32 +356,50 @@ function renderLimits() {
     });
     box.append(element("span", "", "₹"), input);
     line.append(label, box);
-    return { line, input };
+    return line;
   };
 
   $("limits").replaceChildren(...mains.map((category) => {
     const card = element("div", "card");
     const subs = activeChildren(category.id);
-    const main = limitLine(category, "main");
-    const note = element("p", "left");
-    card.append(main.line, ...subs.map((sub) => limitLine(sub, "").line), note);
-    autos.push({ category, subs, input: main.input, note });
+    const head = element("div", "line");
+    const output = element("output", "category-total");
+    head.append(element("h2", "", category.name), output);
+    card.append(head, ...subs.map(limitLine));
+    if (!subs.length) card.append(element("p", "left", "Add a subcategory to set a limit."));
+    totals.push({ subs, output });
     return card;
   }));
   refreshNotes();
 }
 
+// A short list of categories. Tapping one shows its subcategories and closes
+// the one that was open.
 function renderCategories() {
-  $("categories").replaceChildren(...activeChildren(null).map((category) => {
-    const card = element("div", "card");
-    const row = (item, tag) => {
-      const line = element("div", "line");
-      line.append(element(tag, "", item.name), button("Edit", "", () => openNameDialog({ item }), `Edit ${item.name}`));
-      return line;
+  const mains = activeChildren(null);
+  $("categories").hidden = mains.length === 0;
+  $("categories-note").textContent = mains.length ? "Tap a category to see or edit what is inside."
+    : "No categories yet. Tap Add to create one.";
+  $("categories").replaceChildren(...mains.map((category) => {
+    const subs = activeChildren(category.id);
+    const group = element("details", "group");
+    group.open = openCategory === category.id;
+    const summary = element("summary");
+    summary.append(element("span", "group-name", category.name), element("span", "count", String(subs.length)));
+    group.append(summary);
+    const row = (item, text) => {
+      const edit = button("", "edit-row", () => openNameDialog({ item }), `Edit ${item.name}`);
+      edit.append(element("span", "", text), element("span", "edit-word", "Edit"));
+      return edit;
     };
-    card.append(row(category, "h2"), ...activeChildren(category.id).map((sub) => row(sub, "span")),
-      button("Add subcategory", "wide", () => openNameDialog({ parent: category }), `Add subcategory to ${category.name}`));
-    return card;
+    group.append(...subs.map((sub) => row(sub, sub.name)), row(category, `${category.name} (category)`));
+    group.addEventListener("toggle", () => {
+      if (group.open) {
+        openCategory = category.id;
+        for (const other of $("categories").children) if (other !== group) other.open = false;
+      } else if (openCategory === category.id) openCategory = null;
+    });
+    return group;
   }));
 }
 
@@ -445,8 +461,9 @@ async function askForPersistentStorage() {
 for (const tab of document.querySelectorAll("nav button")) tab.addEventListener("click", () => show(tab.dataset.view));
 $("category").addEventListener("change", () => { $("subcategory").value = ""; renderSubcategories(); });
 $("subcategory").addEventListener("change", renderAddStatus);
-$("go-categories").addEventListener("click", () => { show("categories"); openNameDialog({}); });
-$("new-category").addEventListener("click", () => openNameDialog({}));
+$("go-categories").addEventListener("click", () => { show("categories"); openNameDialog(); });
+$("new-category").addEventListener("click", () => openNameDialog());
+$("parent").addEventListener("change", () => { $("name-error").textContent = ""; });
 
 $("add-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -512,21 +529,27 @@ function saveLimit(month, id, paise) {
 
 // One dialog creates, renames and deletes categories and subcategories.
 let editing = {};
-function openNameDialog({ item = null, parent = null }) {
-  editing = { item, parentId: item ? item.parentId : parent ? parent.id : null };
-  $("name-title").textContent = item ? `Edit ${item.name}` : parent ? `New subcategory in ${parent.name}` : "New category";
+function openNameDialog({ item = null } = {}) {
+  editing = { item };
+  $("name-title").textContent = item ? `Edit ${item.name}` : "Add";
+  $("parent-field").hidden = Boolean(item);
+  $("parent").replaceChildren(new Option("New category", ""),
+    ...activeChildren(null).map((c) => new Option(`Subcategory in ${c.name}`, c.id)));
+  // Starts on the category that is expanded, since that is the likely target.
+  $("parent").value = activeChildren(null).some((c) => c.id === openCategory) ? openCategory : "";
   $("name").value = item ? item.name : "";
   $("name-error").textContent = "";
   $("name-delete").hidden = !item;
   $("name-dialog").showModal();
-  $("name").focus();
+  if (item || !$("parent").options[1]) $("name").focus();
 }
 $("name-cancel").addEventListener("click", () => $("name-dialog").close());
 
 $("name-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const name = $("name").value.trim().replace(/\s+/g, " ");
-  const { item, parentId } = editing;
+  const { item } = editing;
+  const parentId = item ? item.parentId : $("parent").value || null;
   const same = childrenOf(parentId).find((c) => c.name.toLowerCase() === name.toLowerCase() && c !== item);
   if (!name) { $("name-error").textContent = "Enter a name."; return; }
   if (same && !same.archived) { $("name-error").textContent = `${same.name} already exists.`; return; }
@@ -536,6 +559,7 @@ $("name-form").addEventListener("submit", async (event) => {
     const record = item ? { ...item, name } : same ? { ...same, name, archived: false }
       : { id: crypto.randomUUID(), name, parentId, archived: false };
     await put("categories", record);
+    openCategory = parentId || record.id; // show the result
     $("name-dialog").close();
     await refresh();
     say(`Saved ${name}.`);

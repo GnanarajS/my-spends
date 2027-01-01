@@ -62,8 +62,9 @@
 
     <section id="view-categories" class="view" hidden>
       <h1>Categories</h1>
-      <button id="new-category" class="primary" type="button">New category</button>
-      <div id="categories"></div>
+      <button id="new-category" class="primary" type="button">Add</button>
+      <p id="categories-note" class="muted"></p>
+      <div id="categories" class="card"></div>
 
       <h2>Backup</h2>
       <div class="backup">
@@ -94,7 +95,12 @@
   <dialog id="name-dialog" aria-labelledby="name-title">
     <form id="name-form" novalidate autocomplete="off">
       <h2 id="name-title"></h2>
-      <input id="name" type="text" maxlength="40" aria-labelledby="name-title" enterkeyhint="done">
+      <div id="parent-field">
+        <label for="parent">What to add</label>
+        <select id="parent"></select>
+      </div>
+      <label for="name">Name</label>
+      <input id="name" type="text" maxlength="40" enterkeyhint="done">
       <p id="name-error" role="alert"></p>
       <button class="primary" type="submit">Save</button>
       <div class="backup">

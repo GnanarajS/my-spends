@@ -153,14 +153,27 @@ summary::-webkit-details-marker { display: none; }
 .line { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; }
 .line > :first-child { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .line label { font-weight: 400; font-size: 17px; }
-.line.main label { font-weight: 700; }
+.category-total { font-weight: 700; font-variant-numeric: tabular-nums; }
 .limit { display: flex; align-items: center; width: 150px; min-height: 48px; padding-left: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
 .limit span { color: var(--muted); }
 .limit input { width: 100%; min-width: 0; height: 46px; padding: 0 12px 0 6px; border: 0; background: none; outline: none; text-align: right; }
 .limit:focus-within { outline: 3px solid var(--accent); outline-offset: 1px; }
 .limit.invalid { border-color: var(--danger); }
 .line button { min-height: 44px; font-size: 15px; }
-.card > .wide { width: 100%; margin-top: 14px; }
+
+#categories { padding: 0 16px; }
+#categories-note { margin-top: 12px; }
+.group { margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.group:first-child { border-top: 0; }
+.group summary { display: flex; align-items: center; gap: 12px; min-height: 54px; }
+.group-name { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.count { color: var(--muted); font-variant-numeric: tabular-nums; }
+.group summary::after { content: ""; width: 8px; height: 8px; margin-right: 4px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.group[open] summary::after { transform: rotate(-135deg); }
+.card button.edit-row:not(.primary) { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 0 0 0 14px; border: 0; border-radius: 0; background: none; font-weight: 400; text-align: left; }
+.edit-row span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.edit-word { color: var(--accent); font-size: 15px; font-weight: 600; }
+.edit-row:last-child { margin-bottom: 8px; color: var(--muted); }
 
 .backup { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 footer { margin-top: 24px; color: var(--muted); font-size: 13px; text-align: center; }
@@ -183,5 +196,6 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 dialog form { margin: 0; }
 dialog h2 { margin: 0 0 12px; overflow-wrap: anywhere; }
 dialog .backup { margin-top: 12px; }
+#name-delete[hidden] + button { grid-column: 1 / -1; }
 #name-error { min-height: 22px; margin-top: 8px; }
 dialog .primary { margin-top: 4px; }
