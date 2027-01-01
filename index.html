@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en-IN">
+<head>
+  <meta charset="utf-8">
+  <title>My Spends</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f3f5f1" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#101512" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="My Spends">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="icon" href="icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main>
+    <h1>My Spends</h1>
+
+    <p id="install-hint" class="notice" hidden>
+      To install: tap Share, then <b>Add to Home Screen</b>. Add your entries
+      from the icon, because entries saved here in Safari stay in Safari.
+    </p>
+    <button id="update" class="notice" type="button" hidden>Update ready. Tap to refresh.</button>
+
+    <section class="total" aria-label="Total spent">
+      <span>Total spent</span>
+      <strong id="total">₹0</strong>
+    </section>
+
+    <form id="add-form" novalidate autocomplete="off">
+      <label for="amount">Amount</label>
+      <div class="amount-box">
+        <span aria-hidden="true">₹</span>
+        <input id="amount" type="text" inputmode="decimal" placeholder="0" maxlength="16">
+      </div>
+      <label for="note">Note <small>(optional)</small></label>
+      <input id="note" type="text" maxlength="200" enterkeyhint="done">
+      <button id="add" class="primary" type="submit">Add</button>
+    </form>
+
+    <p id="message" role="status" aria-live="polite"></p>
+
+    <section aria-labelledby="entries-title">
+      <h2 id="entries-title">Entries</h2>
+      <p id="empty" hidden>No entries yet. Your first one will appear here.</p>
+      <ul id="entries"></ul>
+    </section>
+
+    <section aria-labelledby="backup-title">
+      <h2 id="backup-title">Backup</h2>
+      <div class="backup">
+        <button id="export" type="button">Export</button>
+        <button id="import" type="button">Import</button>
+      </div>
+      <input id="import-file" type="file" accept=".json,application/json" hidden>
+    </section>
+
+    <footer>
+      <p id="about"></p>
+      <p id="storage"></p>
+    </footer>
+  </main>
+  <script src="version.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
