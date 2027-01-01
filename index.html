@@ -48,7 +48,10 @@
     </section>
 
     <section id="view-tracker" class="view" hidden>
-      <h1>Tracker</h1>
+      <div class="title-row">
+        <h1>Tracker</h1>
+        <button id="share" type="button" disabled>Share</button>
+      </div>
       <div id="tracker-month" class="month"></div>
       <div id="tracker"></div>
     </section>
@@ -112,6 +115,18 @@
         <button id="name-cancel" type="button">Cancel</button>
       </div>
     </form>
+  </dialog>
+  <dialog id="share-dialog" aria-labelledby="share-title">
+    <h2 id="share-title">Share tracker</h2>
+    <fieldset class="choice">
+      <legend class="hidden-text">What to include</legend>
+      <label><input type="radio" name="detail" value="categories" checked><span>Categories only</span></label>
+      <label><input type="radio" name="detail" value="all"><span>With subcategories</span></label>
+    </fieldset>
+    <div class="preview"><canvas id="picture" role="img" aria-label="Preview of the tracker picture"></canvas></div>
+    <p id="share-error" role="alert"></p>
+    <button id="share-send" class="primary" type="button">Share picture</button>
+    <button id="share-cancel" class="full" type="button">Cancel</button>
   </dialog>
   <script src="version.js"></script>
   <script src="app.js"></script>

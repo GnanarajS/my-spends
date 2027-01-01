@@ -263,45 +263,63 @@ const percent = (part, whole) => {
   return value > 0 && value < 1 ? "<1%" : `${Math.round(value)}%`;
 };
 
-// Name, spent of limit, a bar, and how that compares with the daily allowance.
+// What one tracked line says, for both the screen and the shared picture.
 // allowed is the amount that may be spent by today. It is undefined where a
 // daily pace makes no sense: past months, and things paid once a month.
-function trackLine(name, { spent, limit, allowed, monthly }, tag = "div", nameTag = "span") {
-  const line = element(tag);
+function describe({ spent, limit, allowed, monthly }) {
+  if (limit === undefined) return { amount: formatMoney(spent), level: "none", status: "No limit set" };
+  const result = {
+    amount: `${formatMoney(spent)} of ${formatMoney(limit)}`,
+    level: "ok",
+    used: `${percent(spent, limit)} used`,
+    fill: limit ? Math.min(1, spent / limit) : spent ? 1 : 0,
+    pace: monthly ? "Paid once a month" : "",
+  };
+  if (allowed !== undefined) {
+    result.mark = limit ? allowed / limit : 1;
+    result.pace = `${percent(allowed, limit)} allowed by today`;
+  }
+  // Whole rupees are enough for the comparison with the daily allowance.
+  const rupees = (paise) => formatMoney(Math.floor(paise / 100) * 100);
+  if (spent > limit) {
+    result.level = "over";
+    result.status = `${formatMoney(spent - limit)} over the month's limit`;
+  } else if (allowed === undefined) result.status = `${formatMoney(limit - spent)} left`;
+  else if (spent - allowed >= 100) {
+    result.level = "near";
+    result.status = `${rupees(spent - allowed)} more than planned by today`;
+  } else result.status = `On track: ${rupees(Math.max(0, allowed - spent))} available today`;
+  return result;
+}
+
+const overLimitNote = (row) => {
+  const over = row.subs.filter((s) => s.limit !== undefined && s.spent > s.limit);
+  return over.length ? `Over limit: ${over.map((s) => s.name).join(", ")}` : "";
+};
+
+function trackLine(name, data, tag = "div", nameTag = "span") {
+  const info = describe(data);
+  const line = element(tag, info.level);
   const head = element("div", "track-head");
-  head.append(element(nameTag, "", name),
-    element("span", "", limit === undefined ? formatMoney(spent) : `${formatMoney(spent)} of ${formatMoney(limit)}`));
+  head.append(element(nameTag, "", name), element("span", "", info.amount));
   line.append(head);
-  if (limit === undefined) {
-    line.append(element("div", "left", "No limit set"));
+  if (info.level === "none") {
+    line.append(element("div", "left", info.status));
     return line;
   }
   const bar = element("div", "bar");
   const fill = element("div", "fill");
-  fill.style.width = `${limit ? Math.min(100, (spent / limit) * 100) : spent ? 100 : 0}%`;
+  fill.style.width = `${info.fill * 100}%`;
   bar.append(fill);
-  const scale = element("div", "scale");
-  scale.append(element("span", "", `${percent(spent, limit)} used`));
-  if (allowed !== undefined) {
+  if (info.mark !== undefined) {
     const mark = element("div", "mark");
-    mark.style.left = `${limit ? (allowed / limit) * 100 : 100}%`;
+    mark.style.left = `${info.mark * 100}%`;
     bar.append(mark);
-    scale.append(element("span", "", `${percent(allowed, limit)} allowed by today`));
-  } else if (monthly) scale.append(element("span", "", "Paid once a month"));
-
-  // Whole rupees are enough for the comparison with the daily allowance.
-  const rupees = (paise) => formatMoney(Math.floor(paise / 100) * 100);
-  let status;
-  if (spent > limit) {
-    line.classList.add("over");
-    status = `${formatMoney(spent - limit)} over the month's limit`;
-  } else if (allowed === undefined) status = `${formatMoney(limit - spent)} left`;
-  else if (spent - allowed >= 100) {
-    line.classList.add("near");
-    status = `${rupees(spent - allowed)} more than planned by today`;
-  } else status = `On track: ${rupees(Math.max(0, allowed - spent))} available today`;
+  }
+  const scale = element("div", "scale");
+  scale.append(element("span", "", info.used), element("span", "", info.pace));
   const note = element("div", "status");
-  note.append(element("span", "", status));
+  note.append(element("span", "", info.status));
   line.append(bar, scale, note);
   return line;
 }
@@ -363,6 +381,7 @@ function renderTracker() {
   renderMonthPicker($("tracker-month"), trackerMonth, firstMonth(), thisMonth(), (m) => { trackerMonth = m; renderTracker(); });
   const open = new Set([...$("tracker").querySelectorAll("details[open]")].map((d) => d.dataset.key));
   const { rows, total } = summarise(trackerMonth);
+  $("share").disabled = rows.length === 0;
   const overall = trackLine("Total spent", total);
   overall.classList.add("overall");
   $("tracker").replaceChildren(overall);
@@ -378,8 +397,8 @@ function renderTracker() {
   };
   for (const row of rows) {
     const line = trackLine(row.name, row, "summary", "h2");
-    const over = row.subs.filter((s) => s.limit !== undefined && s.spent > s.limit);
-    if (over.length) line.append(element("div", "over-note", `Over limit: ${over.map((s) => s.name).join(", ")}`));
+    const over = overLimitNote(row);
+    if (over) line.append(element("div", "over-note", over));
     const card = expandable(`category/${row.id || ""}`, "card", line);
     for (const sub of row.subs) {
       // With no real subcategories there is nothing to choose: list the expenses.
@@ -555,7 +574,171 @@ async function askForPersistentStorage() {
     : "Storage: not marked protected, so export a backup now and then";
 }
 
+// ---------- Tracker picture ----------
+// Draws the whole tracker, however long, on one canvas. Always in light
+// colours, so it reads well whatever mode the phone is in.
+const INK = { page: "#f3f5f1", card: "#ffffff", text: "#17211c", muted: "#59665f", line: "#d9dfd9",
+  ok: "#0c6650", near: "#8a5a00", over: "#b3261e", none: "#59665f" };
+const PICTURE_WIDTH = 420;
+
+function drawTracker(canvas, month, withSubs) {
+  const { rows, total } = summarise(month);
+  const ctx = canvas.getContext("2d");
+  let painting = false; // the first pass only measures
+
+  const text = (value, x, y, { size = 15, weight = 400, color = INK.text, right = false, max = 1000 } = {}) => {
+    ctx.font = `${weight} ${size}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
+    let shown = value;
+    while (shown.length > 1 && ctx.measureText(shown).width > max) shown = `${shown.replace(/…$/, "").slice(0, -1)}…`;
+    const width = ctx.measureText(shown).width;
+    if (painting) {
+      ctx.fillStyle = color;
+      ctx.fillText(shown, right ? x - width : x, y);
+    }
+    return width;
+  };
+  const box = (x, y, w, h, radius, color, outline) => {
+    if (!painting || w <= 0) return;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, Math.min(radius, w / 2, h / 2));
+    ctx.fillStyle = color;
+    ctx.fill();
+    if (outline) { ctx.strokeStyle = outline; ctx.lineWidth = 1; ctx.stroke(); }
+  };
+
+  // One tracked line from (x, y); returns the y below it.
+  const drawLine = (name, data, x, y, w, { size, weight, small = false, note = "" }) => {
+    const info = describe(data);
+    const color = INK[info.level];
+    const amount = text(info.amount, x + w, y + size, { size, weight, right: true });
+    text(name, x, y + size, { size, weight, max: w - amount - 14 });
+    y += size + 9;
+    const fine = { size: 13, color: INK.muted };
+    if (info.level === "none") {
+      text(info.status, x, y + 11, fine);
+      return y + 15;
+    }
+    const height = small ? 7 : 10;
+    box(x, y, w, height, height / 2, INK.line);
+    box(x, y, w * info.fill, height, height / 2, color);
+    if (info.mark !== undefined) box(x + w * info.mark - 1.5, y - 3, 3, height + 6, 1.5, INK.text);
+    y += height + 7;
+    const status = { size: 13, weight: 600, color };
+    if (small) { // percentage and result share one row
+      const width = text(info.used, x, y + 11, fine);
+      text(info.status, x + w, y + 11, { ...status, right: true, max: w - width - 12 });
+      return y + 15;
+    }
+    text(info.used, x, y + 11, fine);
+    text(info.pace, x + w, y + 11, { ...fine, right: true });
+    text(info.status, x, y + 30, status);
+    y += 34;
+    if (note) {
+      text(note, x, y + 13, { ...status, color: INK.over, max: w });
+      y += 18;
+    }
+    return y;
+  };
+
+  const drawCard = (row, x, y, w) => {
+    const pad = 14;
+    const subs = withSubs ? row.subs.filter((s) => s.id && (s.spent || s.limit !== undefined)) : [];
+    const loose = withSubs && subs.length ? row.subs.filter((s) => !s.id) : [];
+    let bottom = drawLine(row.name, row, x + pad, y + pad, w - pad * 2,
+      { size: 17, weight: 700, note: subs.length ? "" : overLimitNote(row) });
+    for (const sub of [...subs, ...loose]) {
+      box(x + pad + 10, bottom + 10, w - pad * 2 - 10, 1, 0, INK.line);
+      bottom = drawLine(sub.name, sub, x + pad + 10, bottom + 20, w - pad * 2 - 10, { size: 15, weight: 400, small: true });
+    }
+    return bottom + pad;
+  };
+
+  const draw = () => {
+    const x = 18;
+    const w = PICTURE_WIDTH - x * 2;
+    text(monthName(month), x, 40, { size: 24, weight: 700 });
+    text(`My Spends, as of ${formatDate(new Date().toISOString())}`, x, 62, { size: 13, color: INK.muted });
+    let y = drawLine("Total spent", total, x, 80, w, { size: 18, weight: 700 }) + 16;
+    for (const row of rows) {
+      const wasPainting = painting;
+      painting = false;
+      const bottom = drawCard(row, x, y, w);
+      painting = wasPainting;
+      box(x, y, w, bottom - y, 14, INK.card, INK.line);
+      drawCard(row, x, y, w);
+      y = bottom + 10;
+    }
+    return y + 8;
+  };
+
+  const height = Math.ceil(draw());
+  // iPhone refuses canvases above about 16.7 million pixels.
+  const scale = Math.min(3, Math.sqrt(16000000 / (PICTURE_WIDTH * height)));
+  canvas.width = Math.floor(PICTURE_WIDTH * scale);
+  canvas.height = Math.floor(height * scale);
+  ctx.scale(scale, scale);
+  painting = true;
+  box(0, 0, PICTURE_WIDTH, height + 1, 0, INK.page);
+  draw();
+}
+
+// Opens the Share sheet, or saves the file where sharing is not available.
+async function shareFile(file) {
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file] });
+      return "shared";
+    } catch (error) {
+      if (error.name === "AbortError") return "cancelled";
+    }
+  }
+  const link = element("a");
+  link.href = URL.createObjectURL(file);
+  link.download = file.name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  return "saved";
+}
+
+// The picture is made before the button is tapped, because iPhone opens the
+// Share sheet only directly after a tap.
+let pictureFile = null;
+let pictureJob = 0;
+function makePicture() {
+  const job = ++pictureJob;
+  const withSubs = document.querySelector("input[name=detail]:checked").value === "all";
+  const failed = (error) => {
+    console.error(error);
+    $("share-error").textContent = "The picture could not be made. Please try again.";
+  };
+  pictureFile = null;
+  $("share-send").disabled = true;
+  $("share-error").textContent = "";
+  try {
+    drawTracker($("picture"), trackerMonth, withSubs);
+    $("picture").parentElement.scrollTop = 0;
+    $("picture").toBlob((blob) => {
+      if (job !== pictureJob) return; // a newer choice replaced this one
+      if (!blob) { failed(new Error("Empty picture")); return; }
+      pictureFile = new File([blob], `my-spends-${trackerMonth}.png`, { type: "image/png" });
+      $("share-send").disabled = false;
+    }, "image/png");
+  } catch (error) { failed(error); }
+}
+
 // ---------- Actions ----------
+$("share").addEventListener("click", () => { $("share-dialog").showModal(); makePicture(); });
+for (const choice of document.querySelectorAll("input[name=detail]")) choice.addEventListener("change", makePicture);
+$("share-cancel").addEventListener("click", () => $("share-dialog").close());
+$("share-send").addEventListener("click", async () => {
+  if (!pictureFile) return;
+  const result = await shareFile(pictureFile);
+  if (result === "cancelled") return; // stay, so another choice can be made
+  $("share-dialog").close();
+  say(result === "shared" ? "Tracker picture shared." : "Tracker picture saved.");
+});
 for (const tab of document.querySelectorAll("nav button")) tab.addEventListener("click", () => show(tab.dataset.view));
 $("category").addEventListener("change", () => { $("subcategory").value = ""; renderSubcategories(); });
 $("subcategory").addEventListener("change", renderAddStatus);
@@ -708,23 +891,7 @@ $("export").addEventListener("click", async () => {
   const file = new File([JSON.stringify(backup, null, 2)], `my-spends-backup-${day}.json`, { type: "application/json" });
 
   // On iPhone this opens the Share sheet, where "Save to Files" keeps the backup.
-  if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try {
-      await navigator.share({ files: [file] });
-      say("Backup shared.");
-      return;
-    } catch (error) {
-      if (error.name === "AbortError") { say("Export cancelled."); return; }
-    }
-  }
-  const link = element("a");
-  link.href = URL.createObjectURL(file);
-  link.download = file.name;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-  say("Backup file created.");
+  say({ shared: "Backup shared.", cancelled: "Export cancelled.", saved: "Backup file created." }[await shareFile(file)]);
 });
 
 // Checks the whole file before anything is saved. Format 1 is from version 1.
