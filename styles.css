@@ -114,7 +114,6 @@ select:disabled { color: var(--muted); opacity: 1; }
   font-size: 19px;
 }
 
-
 .muted, .empty p { color: var(--muted); font-size: 15px; }
 #message { min-height: 24px; margin-top: 16px; color: var(--muted); font-size: 15px; }
 #message.error, #name-error { color: var(--danger); font-size: 15px; font-weight: 600; }
@@ -169,7 +168,6 @@ summary::-webkit-details-marker { display: none; }
 .limit input { width: 100%; min-width: 0; height: 46px; padding: 0 12px 0 6px; border: 0; background: none; outline: none; text-align: right; }
 .limit:focus-within { outline: 3px solid var(--accent); outline-offset: 1px; }
 .limit.invalid { border-color: var(--danger); }
-.line button { min-height: 44px; font-size: 15px; }
 
 #categories { padding: 0 16px; }
 #categories-note { margin-top: 12px; }

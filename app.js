@@ -103,14 +103,17 @@ function parseAmount(text, allowZero = false) {
   return (paise > 0 || allowZero) && paise <= MAX_PAISE ? paise : null;
 }
 
-function formatMoney(paise) {
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    minimumFractionDigits: paise % 100 ? 2 : 0,
-    maximumFractionDigits: 2,
-  }).format(paise / 100);
-}
+// Formatters are slow to create and quick to use, so each is made only once.
+const rupeeFormat = (digits) => new Intl.NumberFormat("en-IN", {
+  style: "currency", currency: "INR", minimumFractionDigits: digits, maximumFractionDigits: digits,
+});
+const wholeRupees = rupeeFormat(0);
+const rupeesAndPaise = rupeeFormat(2);
+const monthFormat = new Intl.DateTimeFormat("en-IN", { month: "long", year: "numeric" });
+const dateFormat = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric" });
+const nameOrder = new Intl.Collator("en-IN", { sensitivity: "base", numeric: true });
+
+const formatMoney = (paise) => (paise % 100 ? rupeesAndPaise : wholeRupees).format(paise / 100);
 
 const pad = (n) => String(n).padStart(2, "0");
 // The phone's own calendar day, such as "2027-01-31".
@@ -122,9 +125,9 @@ function shiftMonth(month, by) {
 }
 function monthName(month) {
   const [year, number] = month.split("-").map(Number);
-  return new Date(year, number - 1, 1).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+  return monthFormat.format(new Date(year, number - 1, 1));
 }
-const formatDate = (iso) => new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+const formatDate = (iso) => dateFormat.format(new Date(iso));
 const entryDay = (entry) => entry.date || dayOf(new Date(entry.createdAt));
 
 function daysSince(iso) {
@@ -147,13 +150,47 @@ let limitsMonth = thisMonth();
 let knownMonth = thisMonth();
 let knownDay = dayOf(new Date());
 
-const byName = (a, b) => a.name.localeCompare(b.name, "en-IN", { sensitivity: "base", numeric: true });
+const byName = (a, b) => nameOrder.compare(a.name, b.name);
 const childrenOf = (parentId) => categories.filter((c) => c.parentId === parentId).sort(byName);
 const activeChildren = (parentId) => childrenOf(parentId).filter((c) => !c.archived);
 const findCategory = (id) => categories.find((c) => c.id === id);
 const sum = (list) => list.reduce((total, entry) => total + entry.amountPaise, 0);
-const entriesIn = (month) => entries.filter((e) => entryDay(e).startsWith(month))
-  .sort((a, b) => entryDay(b).localeCompare(entryDay(a)) || (b.order || 0) - (a.order || 0));
+
+// Expenses grouped by month, newest first, so that showing one month costs the
+// same however many years are saved. Change entries only through these three.
+let entriesByMonth = new Map();
+let lastOrder = 0;
+const newestFirst = (a, b) => {
+  const [dayA, dayB] = [entryDay(a), entryDay(b)];
+  return dayA === dayB ? (b.order || 0) - (a.order || 0) : dayA < dayB ? 1 : -1;
+};
+const entriesIn = (month) => entriesByMonth.get(month) || [];
+
+function setEntries(list) {
+  entries = list;
+  entriesByMonth = new Map();
+  lastOrder = 0;
+  for (const entry of list) {
+    const month = entryDay(entry).slice(0, 7);
+    if (!entriesByMonth.has(month)) entriesByMonth.set(month, []);
+    entriesByMonth.get(month).push(entry);
+    lastOrder = Math.max(lastOrder, entry.order || 0);
+  }
+  for (const group of entriesByMonth.values()) group.sort(newestFirst);
+}
+function includeEntry(entry) {
+  const month = entryDay(entry).slice(0, 7);
+  entries.push(entry);
+  entriesByMonth.set(month, [...entriesIn(month), entry].sort(newestFirst));
+  lastOrder = Math.max(lastOrder, entry.order || 0);
+}
+function dropEntry(entry) {
+  const month = entryDay(entry).slice(0, 7);
+  const rest = entriesIn(month).filter((e) => e.id !== entry.id);
+  entries = entries.filter((e) => e.id !== entry.id);
+  if (rest.length) entriesByMonth.set(month, rest);
+  else entriesByMonth.delete(month);
+}
 
 // A month without its own limits uses those of the latest month before it.
 function budgetFor(month) {
@@ -333,7 +370,7 @@ function renderMonthPicker(holder, month, min, max, onPick) {
 }
 
 function firstMonth() {
-  return [thisMonth(), ...entries.map((e) => entryDay(e).slice(0, 7)), ...budgets.map((b) => b.month)].sort()[0];
+  return [thisMonth(), ...entriesByMonth.keys(), ...budgets.map((b) => b.month)].sort()[0];
 }
 
 function fillSelect(select, items, prompt) {
@@ -401,11 +438,23 @@ function renderTracker() {
     if (over) line.append(element("div", "over-note", over));
     const card = expandable(`category/${row.id || ""}`, "card", line);
     for (const sub of row.subs) {
-      // With no real subcategories there is nothing to choose: list the expenses.
-      const holder = sub.id || row.subs.length > 1
-        ? expandable(`sub/${row.id || ""}/${sub.id || ""}`, "sub", trackLine(sub.name, sub, "summary"))
-        : element("div", "sub");
-      holder.append(...expenseRows(sub.list));
+      if (!sub.id && row.subs.length === 1) {
+        // With no real subcategories there is nothing to choose: list the expenses.
+        const holder = element("div", "sub");
+        holder.append(...expenseRows(sub.list));
+        card.append(holder);
+        continue;
+      }
+      const holder = expandable(`sub/${row.id || ""}/${sub.id || ""}`, "sub", trackLine(sub.name, sub, "summary"));
+      // The expenses are built only once they are looked at.
+      let filled = false;
+      const fill = () => {
+        if (filled || !holder.open) return;
+        filled = true;
+        holder.append(...expenseRows(sub.list));
+      };
+      fill();
+      holder.addEventListener("toggle", fill);
       card.append(holder);
     }
     if (!row.subs.length) card.append(element("p", "sub muted", "Nothing spent this month."));
@@ -532,7 +581,6 @@ function renderAbout() {
 function render() {
   for (const name of ["add", "tracker", "limits", "categories"]) $(`view-${name}`).hidden = name !== view;
   ({ add: renderAdd, tracker: renderTracker, limits: renderLimits, categories: renderCategories })[view]();
-  renderAbout();
 }
 
 function show(name) {
@@ -542,12 +590,17 @@ function show(name) {
     else tab.removeAttribute("aria-current");
   }
   say("");
+  catchUpWithToday();
   render();
   scrollTo(0, 0);
 }
 
-async function refresh() {
-  ({ entries, categories, budgets } = await readAll());
+// Reads everything from storage: when the app opens and after an import. Other
+// changes are saved first and then applied to what is already in memory.
+async function loadAll() {
+  const saved = await readAll();
+  setEntries(saved.entries);
+  ({ categories, budgets } = saved);
   await keepCurrentLimits();
   render();
 }
@@ -558,17 +611,20 @@ async function keepCurrentLimits() {
   const source = budgetFor(thisMonth());
   if (!source || source.month === thisMonth()) return;
   const copy = { month: thisMonth(), limits: { ...source.limits } };
-  await put("budgets", copy);
   budgets.push(copy);
+  await put("budgets", copy);
 }
 
+let storageKept = false;
 async function askForPersistentStorage() {
+  if (storageKept) return;
   let kept = false;
   try {
     if (navigator.storage && navigator.storage.persist) {
       kept = (await navigator.storage.persisted()) || (await navigator.storage.persist());
     }
   } catch { /* Not supported here: the line below says so. */ }
+  storageKept = kept;
   $("storage").textContent = kept
     ? "Storage: protected on this device"
     : "Storage: not marked protected, so export a backup now and then";
@@ -672,8 +728,8 @@ function drawTracker(canvas, month, withSubs) {
   };
 
   const height = Math.ceil(draw());
-  // iPhone refuses canvases above about 16.7 million pixels.
-  const scale = Math.min(3, Math.sqrt(16000000 / (PICTURE_WIDTH * height)));
+  // Sharp, but at most 8 million pixels (32 MB) so a long picture stays light.
+  const scale = Math.min(3, Math.sqrt(8000000 / (PICTURE_WIDTH * height)));
   canvas.width = Math.floor(PICTURE_WIDTH * scale);
   canvas.height = Math.floor(height * scale);
   ctx.scale(scale, scale);
@@ -732,6 +788,12 @@ function makePicture() {
 $("share").addEventListener("click", () => { $("share-dialog").showModal(); makePicture(); });
 for (const choice of document.querySelectorAll("input[name=detail]")) choice.addEventListener("change", makePicture);
 $("share-cancel").addEventListener("click", () => $("share-dialog").close());
+$("share-dialog").addEventListener("close", () => { // hand the picture's memory back
+  pictureJob += 1;
+  pictureFile = null;
+  $("picture").width = 0;
+  $("picture").height = 0;
+});
 $("share-send").addEventListener("click", async () => {
   if (!pictureFile) return;
   const result = await shareFile(pictureFile);
@@ -766,17 +828,19 @@ $("add-form").addEventListener("submit", async (event) => {
   }
   $("add").disabled = true;
   try {
-    await put("entries", {
+    const entry = {
       id: crypto.randomUUID(),
       amountPaise,
       categoryId: category.id,
       subcategoryId: subcategory ? subcategory.id : null,
       date: dayOf(new Date()), // recorded automatically; no time is kept
-      order: entries.reduce((max, e) => Math.max(max, e.order || 0), 0) + 1, // keeps same-day entries in sequence
-    });
+      order: lastOrder + 1, // keeps same-day entries in sequence
+    };
+    await put("entries", entry);
+    includeEntry(entry);
     $("amount").value = "";
     document.activeElement.blur(); // closes the keypad
-    await refresh();
+    render();
     say(`Added ${formatMoney(amountPaise)} to ${subcategory ? subcategory.name : category.name}.`);
     askForPersistentStorage();
   } catch (error) {
@@ -791,7 +855,8 @@ async function deleteEntry(entry) {
   if (!confirm(`Delete this ${formatMoney(entry.amountPaise)} expense?`)) return;
   try {
     await removeRecord("entries", entry.id);
-    await refresh();
+    dropEntry(entry);
+    render();
     say(`Deleted ${formatMoney(entry.amountPaise)}.`);
   } catch (error) {
     console.error(error);
@@ -815,6 +880,7 @@ function saveLimit(month, id, paise) {
 
 // One dialog creates, renames and deletes categories and subcategories.
 let editing = {};
+let savingName = false; // stops a double tap from saving twice
 function openNameDialog({ item = null } = {}) {
   editing = { item };
   $("name-title").textContent = item ? `Edit ${item.name}` : "Add";
@@ -835,6 +901,7 @@ $("name-cancel").addEventListener("click", () => $("name-dialog").close());
 
 $("name-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (savingName) return;
   const name = $("name").value.trim().replace(/\s+/g, " ");
   const { item } = editing;
   const parentId = item ? item.parentId : $("parent").value || null;
@@ -842,45 +909,54 @@ $("name-form").addEventListener("submit", async (event) => {
   if (!name) { $("name-error").textContent = "Enter a name."; return; }
   if (same && !same.archived) { $("name-error").textContent = `${same.name} already exists.`; return; }
   if (same && item) { $("name-error").textContent = `A deleted ${same.name} still has expenses. Choose another name.`; return; }
+  savingName = true;
   try {
     // Creating a deleted name again brings it back with its past expenses.
     const monthly = Boolean(parentId) && $("monthly").checked;
     const record = item ? { ...item, name, monthly } : same ? { ...same, name, monthly, archived: false }
       : { id: crypto.randomUUID(), name, parentId, archived: false, monthly };
     await put("categories", record);
+    categories = [...categories.filter((c) => c.id !== record.id), record];
     openCategory = parentId || record.id; // show the result
     $("name-dialog").close();
-    await refresh();
+    render();
     say(`Saved ${name}.`);
   } catch (error) {
     console.error(error);
     $("name-error").textContent = "That could not be saved. Please try again.";
+  } finally {
+    savingName = false;
   }
 });
 
 // Unused ones are removed. Ones with expenses are only hidden, so that past
 // months and later reports stay correct.
 $("name-delete").addEventListener("click", async () => {
+  if (savingName) return;
   const { item } = editing;
-  const used = (c) => entries.some((e) => e.categoryId === c.id || e.subcategoryId === c.id);
   const group = [item, ...childrenOf(item.id)];
+  const usedIds = new Set(entries.flatMap((e) => [e.categoryId, e.subcategoryId]));
+  const used = (c) => usedIds.has(c.id);
   const extra = group.length > 1 ? " and its subcategories" : "";
   const kept = group.some(used) ? " Past expenses stay in the tracker." : "";
   if (!confirm(`Delete ${item.name}${extra}?${kept}`)) return;
+  savingName = true;
+  const hidden = group.filter(used).map((c) => ({ ...c, archived: true }));
   try {
     await transact(["categories"], "readwrite", (tx) => {
       const store = tx.objectStore("categories");
-      for (const c of group) {
-        if (used(c)) store.put({ ...c, archived: true });
-        else store.delete(c.id);
-      }
+      for (const c of group) if (!used(c)) store.delete(c.id);
+      for (const c of hidden) store.put(c);
     });
+    categories = [...categories.filter((c) => !group.some((g) => g.id === c.id)), ...hidden];
     $("name-dialog").close();
-    await refresh();
+    render();
     say(`Deleted ${item.name}.`);
   } catch (error) {
     console.error(error);
     $("name-error").textContent = "That could not be deleted. Please try again.";
+  } finally {
+    savingName = false;
   }
 });
 
@@ -888,7 +964,7 @@ $("export").addEventListener("click", async () => {
   const now = new Date();
   const day = dayOf(now);
   const backup = { app: "my-spends", format: 2, appVersion: self.APP_VERSION, exportedAt: now.toISOString(), firstUse, categories, budgets, entries };
-  const file = new File([JSON.stringify(backup, null, 2)], `my-spends-backup-${day}.json`, { type: "application/json" });
+  const file = new File([JSON.stringify(backup)], `my-spends-backup-${day}.json`, { type: "application/json" });
 
   // On iPhone this opens the Share sheet, where "Save to Files" keeps the backup.
   say({ shared: "Backup shared.", cancelled: "Export cancelled.", saved: "Backup file created." }[await shareFile(file)]);
@@ -900,6 +976,7 @@ function readBackup(text) {
   const check = (ok, what) => { if (!ok) throw new Error(`Backup problem: ${what}`); };
   check(data && data.app === "my-spends" && [1, 2].includes(data.format) && Array.isArray(data.entries), "not a My Spends backup");
   const isId = (v) => typeof v === "string" && v !== "";
+  const isIdOrNone = (v) => v === undefined || v === null || isId(v);
   const isMoney = (v, min) => Number.isSafeInteger(v) && v >= min && v <= MAX_PAISE;
   const backup = { entries: data.entries, categories: data.categories || [], budgets: data.budgets || [] };
   check(Array.isArray(backup.categories) && Array.isArray(backup.budgets), "lists");
@@ -914,7 +991,7 @@ function readBackup(text) {
       Object.values(b.limits).every((v) => isMoney(v, 0)), "limits");
   }
   for (const e of backup.entries) {
-    check(e && isId(e.id) && isMoney(e.amountPaise, 1), "expense");
+    check(e && isId(e.id) && isMoney(e.amountPaise, 1) && isIdOrNone(e.categoryId) && isIdOrNone(e.subcategoryId), "expense");
     check(e.date === undefined ? !Number.isNaN(Date.parse(e.createdAt))
       : /^\d{4}-\d\d-\d\d$/.test(e.date) && !Number.isNaN(Date.parse(e.date)), "expense date");
   }
@@ -964,7 +1041,7 @@ $("import-file").addEventListener("change", async () => {
   }
   try {
     const added = await mergeBackup(backup);
-    await refresh();
+    await loadAll();
     say(`Import done: ${added} expenses added, ${backup.entries.length - added} already here.`);
   } catch (error) {
     console.error(error);
@@ -994,24 +1071,34 @@ async function startOffline() {
         if (worker.state === "installed" && navigator.serviceWorker.controller) offerUpdate(worker);
       });
     });
+    // Opening the app checks for an update. If it then stays open in the
+    // background, check again on return, but at most once an hour.
+    let checkedAt = Date.now();
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) registration.update().catch(() => {}); // fails quietly offline
+      if (document.hidden || Date.now() - checkedAt < 3600000) return;
+      checkedAt = Date.now();
+      registration.update().catch(() => {}); // fails quietly offline
     });
   } catch (error) {
     console.error("Offline setup failed", error);
   }
 }
 
-// Coming back to the app on a new day or month: move on from the old month.
-async function onReturn() {
-  if (document.hidden) return;
-  renderAbout();
-  if (dayOf(new Date()) === knownDay) return;
-  knownDay = dayOf(new Date()); // the daily allowance has grown
+// On a new day the daily allowance has grown, and a new month may have begun.
+function catchUpWithToday() {
+  if (dayOf(new Date()) === knownDay) return false;
+  knownDay = dayOf(new Date());
   if (trackerMonth === knownMonth) trackerMonth = thisMonth();
   if (limitsMonth < thisMonth()) limitsMonth = thisMonth();
   knownMonth = thisMonth();
-  await refresh().catch(console.error);
+  keepCurrentLimits().catch(console.error);
+  return true;
+}
+
+function onReturn() {
+  if (document.hidden) return;
+  renderAbout();
+  if (catchUpWithToday()) render();
 }
 
 async function start() {
@@ -1022,7 +1109,7 @@ async function start() {
   for (const id of ["export", "import", "new-category"]) $(id).disabled = true; // until the saved data is loaded
   $("add-form").hidden = true;
   try {
-    await refresh();
+    await loadAll();
     firstUse = await getFirstUse();
     renderAbout();
     for (const id of ["export", "import", "new-category"]) $(id).disabled = false;
