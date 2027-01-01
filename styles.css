@@ -73,14 +73,14 @@ button:disabled { opacity: .5; }
 }
 form { margin-top: 20px; }
 label { display: block; margin: 14px 0 6px; font-size: 15px; font-weight: 600; }
-select, #name, .amount-box {
+select, .field, #name, .amount-box {
   width: 100%;
   min-height: 52px;
   border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--surface);
 }
-#name { padding: 0 16px; -webkit-appearance: none; appearance: none; }
+.field, #name { padding: 0 16px; -webkit-appearance: none; appearance: none; }
 select {
   padding: 0 44px 0 16px;
   -webkit-appearance: none;
@@ -116,7 +116,7 @@ select:disabled { color: var(--muted); opacity: 1; }
 
 .muted, .empty p { color: var(--muted); font-size: 15px; }
 #message { min-height: 24px; margin-top: 16px; color: var(--muted); font-size: 15px; }
-#message.error, #name-error { color: var(--danger); font-size: 15px; font-weight: 600; }
+#message.error, #name-error, #expense-error { color: var(--danger); font-size: 15px; font-weight: 600; }
 .danger { color: var(--danger); }
 
 .month { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
@@ -156,7 +156,11 @@ summary { list-style: none; cursor: pointer; touch-action: manipulation; }
 summary::-webkit-details-marker { display: none; }
 .expense { display: flex; align-items: center; gap: 12px; padding-left: 12px; font-size: 15px; }
 .expense span:first-child { flex: 1; min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
-.card .delete { min-height: 44px; padding: 0 4px; border: 0; background: none; color: var(--danger); font-size: 15px; }
+.card button.edit-expense:not(.primary) { min-height: 44px; padding: 0 4px; border: 0; background: none; color: var(--accent); font-size: 15px; }
+.shown { padding-left: 12px; color: var(--muted); font-size: 14px; }
+/* iPhone centres date text and lets the box outgrow its row otherwise */
+input[type=date] { display: block; min-width: 0; text-align: left; }
+input[type=date]::-webkit-date-and-time-value { text-align: left; line-height: 50px; }
 
 /* Limits and categories */
 .line { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; }
@@ -205,7 +209,7 @@ dialog form { margin: 0; }
 dialog h2 { margin: 0 0 12px; overflow-wrap: anywhere; }
 dialog .backup { margin-top: 12px; }
 #name-delete[hidden] + button { grid-column: 1 / -1; }
-#name-error { min-height: 22px; margin-top: 8px; }
+#name-error, #expense-error { min-height: 22px; margin-top: 8px; }
 dialog .primary { margin-top: 4px; }
 .check { display: flex; align-items: center; gap: 12px; min-height: 48px; }
 .check input { width: 24px; height: 24px; margin: 0; flex: none; accent-color: var(--accent); }
@@ -217,7 +221,7 @@ dialog .primary { margin-top: 4px; }
 .title-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .title-row h1 { margin: 0; }
 .title-row button { min-height: 44px; }
-#share-dialog { margin-top: max(24px, env(safe-area-inset-top)); }
+#share-dialog, #expense-dialog { margin-top: max(24px, env(safe-area-inset-top)); }
 .choice { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 12px; padding: 0; border: 0; }
 .choice label { position: relative; margin: 0; }
 .choice input { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; margin: 0; }

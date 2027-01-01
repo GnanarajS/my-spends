@@ -116,6 +116,25 @@
       </div>
     </form>
   </dialog>
+  <dialog id="expense-dialog" aria-labelledby="expense-title">
+    <form id="expense-form" novalidate autocomplete="off">
+      <h2 id="expense-title">Edit expense</h2>
+      <label for="expense-category">Category</label>
+      <select id="expense-category"></select>
+      <label for="expense-subcategory">Subcategory</label>
+      <select id="expense-subcategory"></select>
+      <label for="expense-amount">Amount (₹)</label>
+      <input id="expense-amount" class="field" type="text" inputmode="decimal" maxlength="16">
+      <label for="expense-date">Date</label>
+      <input id="expense-date" class="field" type="date">
+      <p id="expense-error" role="alert"></p>
+      <button class="primary" type="submit">Save</button>
+      <div class="backup">
+        <button id="expense-delete" class="danger" type="button">Delete</button>
+        <button id="expense-cancel" type="button">Cancel</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="share-dialog" aria-labelledby="share-title">
     <h2 id="share-title">Share tracker</h2>
     <fieldset class="choice">

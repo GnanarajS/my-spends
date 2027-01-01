@@ -462,16 +462,21 @@ function renderTracker() {
   }
 }
 
+// Only the latest few are listed, which keeps the screen short. The others
+// stay saved and count in every total.
+const SHOWN_EXPENSES = 3;
 function expenseRows(list) {
   if (!list.length) return [element("p", "muted", "Nothing spent this month.")];
-  return list.map((entry) => {
+  const rows = list.slice(0, SHOWN_EXPENSES).map((entry) => {
     const line = element("div", "expense");
     const date = formatDate(`${entryDay(entry)}T12:00:00`);
     line.append(element("span", "", entry.note ? `${date} · ${entry.note}` : date),
       element("span", "", formatMoney(entry.amountPaise)),
-      button("Delete", "delete", () => deleteEntry(entry), `Delete ${formatMoney(entry.amountPaise)} from ${date}`));
+      button("Edit", "edit-expense", () => openExpenseDialog(entry), `Edit ${formatMoney(entry.amountPaise)} from ${date}`));
     return line;
   });
+  if (list.length > SHOWN_EXPENSES) rows.push(element("p", "shown", `Last ${SHOWN_EXPENSES} of ${list.length} expenses`));
+  return rows;
 }
 
 function renderLimits() {
@@ -851,18 +856,105 @@ $("add-form").addEventListener("submit", async (event) => {
   }
 });
 
-async function deleteEntry(entry) {
+// The edit screen for one saved expense.
+let editedEntry = null;
+let savingExpense = false;
+
+function openExpenseDialog(entry) {
+  editedEntry = entry;
+  const current = findCategory(entry.categoryId);
+  fillExpenseSelect($("expense-category"), activeChildren(null), current, "Uncategorised");
+  fillExpenseSubcategories();
+  $("expense-amount").value = formatMoney(entry.amountPaise).replace("₹", "");
+  $("expense-date").value = entryDay(entry);
+  $("expense-date").max = dayOf(new Date());
+  $("expense-error").textContent = "";
+  $("expense-dialog").showModal();
+}
+
+// Offers the current choices, plus where the expense is now even if that has
+// been deleted, so that correcting an amount never forces a move.
+function fillExpenseSelect(select, items, current, emptyLabel) {
+  const options = items.map((item) => new Option(item.name, item.id));
+  if (current && !items.includes(current)) options.unshift(new Option(`${current.name} (deleted)`, current.id));
+  if (!current) options.unshift(new Option(emptyLabel, ""));
+  select.replaceChildren(...options);
+  select.value = current ? current.id : "";
+}
+
+function fillExpenseSubcategories() {
+  const categoryId = $("expense-category").value;
+  const subs = categoryId ? activeChildren(categoryId) : [];
+  const unmoved = categoryId === (findCategory(editedEntry.categoryId) ? editedEntry.categoryId : "");
+  const current = unmoved ? findCategory(editedEntry.subcategoryId) : undefined;
+  const emptyLabel = unmoved || !subs.length ? "No subcategory" : "Choose a subcategory";
+  fillExpenseSelect($("expense-subcategory"), subs, current, emptyLabel);
+  $("expense-subcategory").disabled = $("expense-subcategory").options.length < 2;
+  if (!unmoved && subs.length === 1) $("expense-subcategory").value = subs[0].id;
+}
+
+// The edited expense, or a message saying what has to be corrected.
+function readExpenseForm() {
+  const category = findCategory($("expense-category").value);
+  const subcategory = findCategory($("expense-subcategory").value);
+  const unmoved = !category || category.id === editedEntry.categoryId;
+  if (!unmoved && !subcategory && activeChildren(category.id).length) return "Choose a subcategory.";
+  const amountPaise = parseAmount($("expense-amount").value);
+  if (amountPaise === null) return "Enter an amount above ₹0, such as 250 or 99.50.";
+  const date = $("expense-date").value;
+  if (!/^\d{4}-\d\d-\d\d$/.test(date)) return "Choose a date.";
+  if (date > dayOf(new Date())) return "The date cannot be in the future.";
+  return {
+    ...editedEntry,
+    amountPaise,
+    date,
+    categoryId: category ? category.id : editedEntry.categoryId,
+    subcategoryId: subcategory ? subcategory.id : unmoved ? editedEntry.subcategoryId : null,
+  };
+}
+
+$("expense-category").addEventListener("change", fillExpenseSubcategories);
+$("expense-cancel").addEventListener("click", () => $("expense-dialog").close());
+$("expense-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (savingExpense) return;
+  const updated = readExpenseForm();
+  if (typeof updated === "string") { $("expense-error").textContent = updated; return; }
+  savingExpense = true;
+  try {
+    await put("entries", updated);
+    dropEntry(editedEntry);
+    includeEntry(updated);
+    $("expense-dialog").close();
+    render();
+    const place = findCategory(updated.subcategoryId) || findCategory(updated.categoryId);
+    say(`Saved ${formatMoney(updated.amountPaise)}${place ? ` in ${place.name}` : ""}, ${formatDate(`${updated.date}T12:00:00`)}.`);
+  } catch (error) {
+    console.error(error);
+    $("expense-error").textContent = "That could not be saved. Please try again.";
+  } finally {
+    savingExpense = false;
+  }
+});
+
+$("expense-delete").addEventListener("click", async () => {
+  if (savingExpense) return;
+  const entry = editedEntry;
   if (!confirm(`Delete this ${formatMoney(entry.amountPaise)} expense?`)) return;
+  savingExpense = true;
   try {
     await removeRecord("entries", entry.id);
     dropEntry(entry);
+    $("expense-dialog").close();
     render();
     say(`Deleted ${formatMoney(entry.amountPaise)}.`);
   } catch (error) {
     console.error(error);
-    say("That could not be deleted. Please try again.", true);
+    $("expense-error").textContent = "That could not be deleted. Please try again.";
+  } finally {
+    savingExpense = false;
   }
-}
+});
 
 function saveLimit(month, id, paise) {
   let budget = budgets.find((b) => b.month === month);
