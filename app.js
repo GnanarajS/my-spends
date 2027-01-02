@@ -462,20 +462,26 @@ function renderTracker() {
   }
 }
 
-// Only the latest few are listed, which keeps the screen short. The others
-// stay saved and count in every total.
-const SHOWN_EXPENSES = 3;
+// Lists everything spent today. Earlier expenses are only counted, which keeps
+// the screen short; they stay saved and are part of every total.
 function expenseRows(list) {
   if (!list.length) return [element("p", "muted", "Nothing spent this month.")];
-  const rows = list.slice(0, SHOWN_EXPENSES).map((entry) => {
+  const today = dayOf(new Date());
+  const fromToday = list.filter((entry) => entryDay(entry) === today);
+  const rows = fromToday.map((entry) => {
     const line = element("div", "expense");
-    const date = formatDate(`${entryDay(entry)}T12:00:00`);
-    line.append(element("span", "", entry.note ? `${date} · ${entry.note}` : date),
+    line.append(element("span", "", entry.note ? `Today · ${entry.note}` : "Today"),
       element("span", "", formatMoney(entry.amountPaise)),
-      button("Edit", "edit-expense", () => openExpenseDialog(entry), `Edit ${formatMoney(entry.amountPaise)} from ${date}`));
+      button("Edit", "edit-expense", () => openExpenseDialog(entry), `Edit ${formatMoney(entry.amountPaise)} from today`));
     return line;
   });
-  if (list.length > SHOWN_EXPENSES) rows.push(element("p", "shown", `Last ${SHOWN_EXPENSES} of ${list.length} expenses`));
+  const earlier = list.length - fromToday.length;
+  const expenses = `expense${earlier === 1 ? "" : "s"}`;
+  if (trackerMonth !== thisMonth()) rows.push(element("p", "shown", `${earlier} ${expenses} in ${monthName(trackerMonth)}`));
+  else {
+    if (!fromToday.length) rows.push(element("p", "shown", "No expenses today"));
+    if (earlier) rows.push(element("p", "shown", `${earlier} earlier ${expenses} this month`));
+  }
   return rows;
 }
 
